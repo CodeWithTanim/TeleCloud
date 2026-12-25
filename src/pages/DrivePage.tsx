@@ -36,14 +36,17 @@ import { RenameModal } from "../components/common/RenameModal";
 import { ConfirmModal } from "../components/common/ConfirmModal";
 import { MoveModal } from "../components/common/MoveModal";
 import { triggerFileDownload, downloadFolderAsZip } from "../lib/telegram/downloader";
-import { uploadFileToChannel } from "../lib/telegram/uploader";
+import {
+  extractFilesFromDataTransfer,
+  uploadFilesWithFolders,
+} from "../lib/utils/folderUpload";
 import { getFileCategory } from "../lib/utils/formatters";
 import { DriveFile, DriveFolder, ActiveTab } from "../types";
 
 interface DrivePageProps {
   tab: ActiveTab;
   setActiveTab?: (tab: ActiveTab) => void;
-  onOpenUpload?: () => void;
+  onOpenUpload?: (mode?: "file" | "folder") => void;
   onOpenNewFolder?: () => void;
 }
 
@@ -71,6 +74,7 @@ export const DrivePage: React.FC<DrivePageProps> = ({
     togglePinFolder,
     addFile,
     moveItem,
+    createFolder,
   } = useFileStore();
   const { activeChannel } = useAuthStore();
   const { addTransfer, updateProgress, setStatus } = useTransferStore();
@@ -233,35 +237,19 @@ export const DrivePage: React.FC<DrivePageProps> = ({
     setIsDraggingOver(false);
 
     if (!activeChannel.id) return;
-    const droppedFiles = Array.from(e.dataTransfer.files);
-    if (droppedFiles.length === 0) return;
+    const droppedItems = await extractFilesFromDataTransfer(e.dataTransfer);
+    if (droppedItems.length === 0) return;
 
-    for (const file of droppedFiles) {
-      const transferId = `up_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-      addTransfer({
-        id: transferId,
-        name: file.name,
-        size: file.size,
-        transferred: 0,
-        type: "upload",
-      });
-
-      try {
-        const driveFile = await uploadFileToChannel(
-          activeChannel.id,
-          file,
-          currentFolderId,
-          (progress) => {
-            updateProgress(transferId, progress.percentage, progress.bytesUploaded);
-          }
-        );
-        await addFile(activeChannel.id, driveFile);
-        setStatus(transferId, "completed");
-      } catch (err: any) {
-        console.error("[DragDropUpload] Upload failed for", file.name, err);
-        setStatus(transferId, "error", err.message || "Upload failed");
-      }
-    }
+    await uploadFilesWithFolders({
+      channelId: activeChannel.id,
+      items: droppedItems,
+      baseFolderId: currentFolderId,
+      createFolder,
+      addFile,
+      addTransfer,
+      updateProgress,
+      setStatus,
+    });
   };
 
   const handleDownload = (file: DriveFile) => {

@@ -31,6 +31,7 @@ export const App: React.FC = () => {
 
   const [activeTab, setActiveTab] = useState<ActiveTab>("home");
   const [isUploadOpen, setIsUploadOpen] = useState(false);
+  const [uploadMode, setUploadMode] = useState<"file" | "folder">("file");
   const [isNewFolderOpen, setIsNewFolderOpen] = useState(false);
   const [isMobileSidebarOpen, setIsMobileSidebarOpen] = useState(false);
   const [showMobileFabMenu, setShowMobileFabMenu] = useState(false);
@@ -113,7 +114,10 @@ export const App: React.FC = () => {
             <DrivePage
               tab={activeTab}
               setActiveTab={setActiveTab}
-              onOpenUpload={() => setIsUploadOpen(true)}
+              onOpenUpload={(mode = "file") => {
+                setUploadMode(mode);
+                setIsUploadOpen(true);
+              }}
               onOpenNewFolder={() => setIsNewFolderOpen(true)}
             />
           )}
@@ -251,7 +255,11 @@ export const App: React.FC = () => {
       </nav>
 
       {/* Modals & Transfer Manager */}
-      <FileUploadModal isOpen={isUploadOpen} onClose={() => setIsUploadOpen(false)} />
+      <FileUploadModal
+        isOpen={isUploadOpen}
+        onClose={() => setIsUploadOpen(false)}
+        mode={uploadMode}
+      />
       <NewFolderModal isOpen={isNewFolderOpen} onClose={() => setIsNewFolderOpen(false)} />
       <TransferQueue />
     </div>

@@ -22,7 +22,7 @@ interface FileState {
   setViewMode: (mode: ViewMode) => void;
 
   loadIndex: (channelId: string) => Promise<void>;
-  createFolder: (channelId: string, name: string, isPinned?: boolean) => Promise<DriveFolder>;
+  createFolder: (channelId: string, name: string, isPinned?: boolean, parentId?: string | null) => Promise<DriveFolder>;
   togglePinFolder: (channelId: string, folderId: string) => Promise<void>;
   addFile: (channelId: string, file: DriveFile) => Promise<void>;
   renameItem: (channelId: string, id: string, newName: string, isFolder: boolean) => Promise<void>;
@@ -66,12 +66,12 @@ export const useFileStore = create<FileState>((set, get) => ({
     }
   },
 
-  createFolder: async (channelId: string, name: string, isPinned = false) => {
+  createFolder: async (channelId: string, name: string, isPinned = false, parentId?: string | null) => {
     const { folders, files, currentFolderId } = get();
     const newFolder: DriveFolder = {
       id: `folder_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
       name: name.trim(),
-      parentId: currentFolderId,
+      parentId: parentId !== undefined ? parentId : currentFolderId,
       createdAt: Date.now(),
       updatedAt: Date.now(),
       isStarred: false,

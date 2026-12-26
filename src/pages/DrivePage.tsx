@@ -67,6 +67,7 @@ export const DrivePage: React.FC<DrivePageProps> = ({
     toggleStar,
     renameItem,
     moveToTrash,
+    moveMultipleToTrash,
     restoreFromTrash,
     deletePermanently,
     deleteMultiplePermanently,
@@ -460,10 +461,7 @@ export const DrivePage: React.FC<DrivePageProps> = ({
           const idsToTrash = [...selectedIds];
           setSelectedIds([]);
           setConfirmModalState(null);
-          for (const id of idsToTrash) {
-            const isFolder = folders.some((f) => f.id === id);
-            moveToTrash(channelId, id, isFolder);
-          }
+          moveMultipleToTrash(channelId, idsToTrash);
         },
       });
     }

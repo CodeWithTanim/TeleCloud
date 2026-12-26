@@ -62,37 +62,39 @@ export async function uploadFileToChannel(
   const client = getClient();
   const peer = await client.getEntity(channelId);
 
-  // Generate thumbnail in background while preparing file buffer
-  const [arrayBuffer, thumbnail] = await Promise.all([
-    file.arrayBuffer(),
-    generateThumbnail(file),
-  ]);
+  // Generate thumbnail only for images without buffering the whole file into RAM
+  const thumbnail = await generateThumbnail(file);
 
-  const buffer = Buffer.from(new Uint8Array(arrayBuffer));
-  if (!buffer || buffer.length === 0) {
-    throw new Error("Failed to read file buffer");
-  }
-  const customFile = new CustomFile(file.name, file.size, "", buffer);
+  const customFile = new CustomFile(file.name, file.size, "", undefined as any);
+  (customFile as any)._browserFile = file;
 
   let sentMessage: any;
   const maxRetries = 3;
   for (let attempt = 0; attempt <= maxRetries; attempt++) {
     try {
+      if (isCancelled?.()) {
+        throw new Error("Cancelled");
+      }
+      const progressCb: ((percentage: number) => void) & { isCanceled?: boolean } = (
+        percentage: number
+      ) => {
+        if (isCancelled?.()) {
+          progressCb.isCanceled = true;
+          throw new Error("Cancelled");
+        }
+        const pct = Math.round(percentage * 100);
+        onProgress?.({
+          bytesUploaded: Math.round(file.size * percentage),
+          totalBytes: file.size,
+          percentage: Math.min(100, Math.max(0, pct)),
+        });
+      };
+
       sentMessage = await client.sendFile(peer, {
         file: customFile,
         forceDocument: true,
         caption: `📁 TeleCloud File: ${file.name}`,
-        progressCallback: (percentage: number) => {
-          if (isCancelled?.()) {
-            throw new Error("Cancelled");
-          }
-          const pct = Math.round(percentage * 100);
-          onProgress?.({
-            bytesUploaded: Math.round(file.size * percentage),
-            totalBytes: file.size,
-            percentage: Math.min(100, Math.max(0, pct)),
-          });
-        },
+        progressCallback: progressCb,
       });
       break;
     } catch (err: any) {

@@ -1,21 +1,38 @@
 const fs = require("fs");
 const path = require("path");
 
-const targetFile = path.resolve(__dirname, "../node_modules/telegram/tl/generationHelpers.js");
+function patchFile(relativePath, marker, originalLF, patchedLF, label) {
+  const targetFile = path.resolve(__dirname, "..", relativePath);
+  if (!fs.existsSync(targetFile)) {
+    console.log(`[patch-telegram] File not found, skipping: ${targetFile}`);
+    return;
+  }
 
-if (!fs.existsSync(targetFile)) {
-  console.log("[patch-telegram] File not found, skipping:", targetFile);
-  process.exit(0);
+  let content = fs.readFileSync(targetFile, "utf8");
+  if (content.includes(marker)) {
+    console.log(`ℹ️ [patch-telegram] ${label} is already patched`);
+    return;
+  }
+
+  const originalCRLF = originalLF.replace(/\n/g, "\r\n");
+  if (content.includes(originalLF)) {
+    content = content.replace(originalLF, patchedLF);
+    fs.writeFileSync(targetFile, content, "utf8");
+    console.log(`✅ [patch-telegram] Successfully patched ${label} (LF)`);
+  } else if (content.includes(originalCRLF)) {
+    content = content.replace(originalCRLF, patchedLF.replace(/\n/g, "\r\n"));
+    fs.writeFileSync(targetFile, content, "utf8");
+    console.log(`✅ [patch-telegram] Successfully patched ${label} (CRLF)`);
+  } else {
+    console.warn(`⚠️ [patch-telegram] Could not find pattern in ${label}`);
+  }
 }
 
-let content = fs.readFileSync(targetFile, "utf8");
-
-if (content.includes("data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);")) {
-  console.log("ℹ️ [patch-telegram] telegram/tl/generationHelpers.js is already patched");
-  process.exit(0);
-}
-
-const originalSnippetLF = `function serializeBytes(data) {
+// 1. Patch telegram/tl/generationHelpers.js serializeBytes
+patchFile(
+  "node_modules/telegram/tl/generationHelpers.js",
+  "data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);",
+  `function serializeBytes(data) {
     if (!(data instanceof Buffer)) {
         if (typeof data == "string") {
             data = Buffer.from(data);
@@ -23,11 +40,8 @@ const originalSnippetLF = `function serializeBytes(data) {
         else {
             throw Error(\`Bytes or str expected, not \${data.constructor.name}\`);
         }
-    }`;
-
-const originalSnippetCRLF = originalSnippetLF.replace(/\n/g, "\r\n");
-
-const patchedSnippet = `function serializeBytes(data) {
+    }`,
+  `function serializeBytes(data) {
     if (!(data instanceof Buffer) && !Buffer.isBuffer(data) && !(data instanceof Uint8Array)) {
         if (typeof data == "string") {
             data = Buffer.from(data);
@@ -37,16 +51,45 @@ const patchedSnippet = `function serializeBytes(data) {
         }
     } else if (!(data instanceof Buffer)) {
         data = Buffer.from(data.buffer, data.byteOffset, data.byteLength);
-    }`;
+    }`,
+  "telegram/tl/generationHelpers.js serializeBytes"
+);
 
-if (content.includes(originalSnippetLF)) {
-  content = content.replace(originalSnippetLF, patchedSnippet);
-  fs.writeFileSync(targetFile, content, "utf8");
-  console.log("✅ [patch-telegram] Successfully patched telegram/tl/generationHelpers.js serializeBytes (LF)");
-} else if (content.includes(originalSnippetCRLF)) {
-  content = content.replace(originalSnippetCRLF, patchedSnippet.replace(/\n/g, "\r\n"));
-  fs.writeFileSync(targetFile, content, "utf8");
-  console.log("✅ [patch-telegram] Successfully patched telegram/tl/generationHelpers.js serializeBytes (CRLF)");
-} else {
-  console.warn("⚠️ [patch-telegram] Could not find original serializeBytes pattern in generationHelpers.js");
-}
+// 2. Patch telegram/client/uploads.js getFileBuffer for large (>20MB) browser File streaming
+patchFile(
+  "node_modules/telegram/client/uploads.js",
+  "file._browserFile",
+  `async function getFileBuffer(file, fileSize, maxBufferSize) {
+    const options = {};
+    if (fileSize > maxBufferSize && file instanceof CustomFile) {
+        options.filePath = file.path;
+    }
+    else {
+        options.buffer = Buffer.from(await fileToBuffer(file));
+    }
+    return new CustomBuffer(options);
+}`,
+  `async function getFileBuffer(file, fileSize, maxBufferSize) {
+    if (file && file._browserFile && typeof file._browserFile.slice === "function") {
+        const browserFile = file._browserFile;
+        return {
+            async slice(begin, end) {
+                const ab = await browserFile.slice(begin, end).arrayBuffer();
+                return Buffer.from(new Uint8Array(ab));
+            }
+        };
+    }
+    const options = {};
+    if (fileSize > maxBufferSize && file instanceof CustomFile && file.path) {
+        options.filePath = file.path;
+    }
+    else if (file instanceof CustomFile && file.buffer) {
+        options.buffer = file.buffer;
+    }
+    else {
+        options.buffer = Buffer.from(await fileToBuffer(file));
+    }
+    return new CustomBuffer(options);
+}`,
+  "telegram/client/uploads.js getFileBuffer"
+);

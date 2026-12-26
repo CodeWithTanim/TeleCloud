@@ -22,12 +22,14 @@ interface FileState {
   setViewMode: (mode: ViewMode) => void;
 
   loadIndex: (channelId: string) => Promise<void>;
-  createFolder: (channelId: string, name: string, isPinned?: boolean, parentId?: string | null) => Promise<DriveFolder>;
+  saveIndex: (channelId: string) => Promise<void>;
+  createFolder: (channelId: string, name: string, isPinned?: boolean, parentId?: string | null, deferSave?: boolean) => Promise<DriveFolder>;
   togglePinFolder: (channelId: string, folderId: string) => Promise<void>;
-  addFile: (channelId: string, file: DriveFile) => Promise<void>;
+  addFile: (channelId: string, file: DriveFile, deferSave?: boolean) => Promise<void>;
   renameItem: (channelId: string, id: string, newName: string, isFolder: boolean) => Promise<void>;
   toggleStar: (channelId: string, id: string, isFolder: boolean) => Promise<void>;
   moveToTrash: (channelId: string, id: string, isFolder: boolean) => Promise<void>;
+  moveMultipleToTrash: (channelId: string, ids: string[]) => Promise<void>;
   restoreFromTrash: (channelId: string, id: string, isFolder: boolean) => Promise<void>;
   deletePermanently: (channelId: string, id: string, isFolder: boolean) => Promise<void>;
   deleteMultiplePermanently: (channelId: string, ids: string[]) => Promise<void>;
@@ -66,7 +68,19 @@ export const useFileStore = create<FileState>((set, get) => ({
     }
   },
 
-  createFolder: async (channelId: string, name: string, isPinned = false, parentId?: string | null) => {
+  saveIndex: async (channelId: string) => {
+    const { files, folders } = get();
+    set({ isSaving: true });
+    try {
+      await saveDriveIndex(channelId, files, folders);
+    } catch (err: any) {
+      console.warn("[fileStore] Index save error:", err);
+    } finally {
+      set({ isSaving: false });
+    }
+  },
+
+  createFolder: async (channelId: string, name: string, isPinned = false, parentId?: string | null, deferSave = false) => {
     const { folders, files, currentFolderId } = get();
     const newFolder: DriveFolder = {
       id: `folder_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`,
@@ -80,6 +94,11 @@ export const useFileStore = create<FileState>((set, get) => ({
     };
 
     const nextFolders = [...folders, newFolder];
+    if (deferSave) {
+      set({ folders: nextFolders });
+      return newFolder;
+    }
+
     set({ folders: nextFolders, isSaving: true });
 
     try {
@@ -112,9 +131,14 @@ export const useFileStore = create<FileState>((set, get) => ({
     }
   },
 
-  addFile: async (channelId: string, file: DriveFile) => {
+  addFile: async (channelId: string, file: DriveFile, deferSave = false) => {
     const { files, folders } = get();
     const nextFiles = [file, ...files];
+    if (deferSave) {
+      set({ files: nextFiles });
+      return;
+    }
+
     set({ files: nextFiles, isSaving: true });
 
     try {
@@ -198,6 +222,24 @@ export const useFileStore = create<FileState>((set, get) => ({
         f.id === id ? { ...f, isDeleted: true } : f
       );
     }
+
+    set({ files: nextFiles, folders: nextFolders, isSaving: true });
+    try {
+      await saveDriveIndex(channelId, nextFiles, nextFolders);
+    } finally {
+      set({ isSaving: false });
+    }
+  },
+
+  moveMultipleToTrash: async (channelId: string, ids: string[]) => {
+    const { files, folders } = get();
+    const idSet = new Set(ids);
+    const nextFolders = folders.map((f) =>
+      idSet.has(f.id) ? { ...f, isDeleted: true } : f
+    );
+    const nextFiles = files.map((f) =>
+      idSet.has(f.id) ? { ...f, isDeleted: true } : f
+    );
 
     set({ files: nextFiles, folders: nextFolders, isSaving: true });
     try {

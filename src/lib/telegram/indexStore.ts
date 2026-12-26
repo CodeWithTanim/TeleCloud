@@ -8,6 +8,8 @@ const INDEX_PREFIX = "TELECLOUD_INDEX_V1:";
 const LEGACY_VAULT_PREFIX = "TELEVAULT_INDEX_V1:";
 const LEGACY_TELEDRIVE_PREFIX = "teledrive_index gz:";
 
+let pinCooldownUntil = 0;
+
 export interface DriveIndexData {
   version: 1;
   updatedAt: number;
@@ -242,64 +244,58 @@ export async function loadDriveIndex(channelId: string): Promise<DriveIndexData>
 
   let loadedFiles: DriveFile[] = [];
   let loadedFolders: DriveFolder[] = [];
+  let bestUpdatedAt = -1;
+
+  const tryExtractIndex = async (msg: any): Promise<void> => {
+    let text = msg?.message || "";
+    if (text.startsWith(INDEX_PREFIX) && msg?.media) {
+      try {
+        const downloaded = await client.downloadMedia(msg, {});
+        if (downloaded) {
+          text =
+            typeof downloaded === "string"
+              ? downloaded
+              : Buffer.from(downloaded).toString("utf-8");
+        }
+      } catch (dlErr) {
+        console.warn("[indexStore] Could not download index attachment:", dlErr);
+      }
+    }
+
+    if (text.startsWith(INDEX_PREFIX) || text.startsWith(LEGACY_VAULT_PREFIX)) {
+      const parsed = decompressIndex(text);
+      if (parsed && Array.isArray(parsed.files)) {
+        const ts = typeof parsed.updatedAt === "number" ? parsed.updatedAt : 0;
+        if (ts >= bestUpdatedAt) {
+          bestUpdatedAt = ts;
+          loadedFiles = parsed.files;
+          loadedFolders = parsed.folders || [];
+        }
+      }
+    } else if (text.includes(LEGACY_TELEDRIVE_PREFIX) && bestUpdatedAt < 0) {
+      const parsed = parseLegacyTeleDriveIndex(text, channelId);
+      if (parsed && parsed.files.length > 0) {
+        bestUpdatedAt = 0;
+        loadedFiles = parsed.files;
+        loadedFolders = parsed.folders;
+      }
+    }
+  };
 
   try {
-    // 1. Check pinned messages first
+    // 1. Check pinned messages
     const pinnedMessages = await client.getMessages(peer, {
       filter: new Api.InputMessagesFilterPinned(),
       limit: 15,
     });
-
     for (const msg of pinnedMessages) {
-      let text = msg.message || "";
-      if (text.startsWith(INDEX_PREFIX) && msg.media) {
-        try {
-          const downloaded = await client.downloadMedia(msg, {});
-          if (downloaded) {
-            text = typeof downloaded === "string" ? downloaded : Buffer.from(downloaded).toString("utf-8");
-          }
-        } catch (dlErr) {
-          console.warn("[indexStore] Could not download index attachment:", dlErr);
-        }
-      }
-      if (text.startsWith(INDEX_PREFIX) || text.startsWith(LEGACY_VAULT_PREFIX)) {
-        const parsed = decompressIndex(text);
-        if (parsed && Array.isArray(parsed.files)) {
-          loadedFiles = parsed.files;
-          loadedFolders = parsed.folders || [];
-          break;
-        }
-      } else if (text.includes(LEGACY_TELEDRIVE_PREFIX)) {
-        const parsed = parseLegacyTeleDriveIndex(text, channelId);
-        if (parsed && parsed.files.length > 0) {
-          loadedFiles = parsed.files;
-          loadedFolders = parsed.folders;
-          break;
-        }
-      }
+      await tryExtractIndex(msg);
     }
 
-    // 2. If no pinned index, check latest 30 messages
-    if (loadedFiles.length === 0) {
-      const recentMessages = await client.getMessages(peer, { limit: 30 });
-      for (const msg of recentMessages) {
-        const text = msg.message || "";
-        if (text.startsWith(INDEX_PREFIX) || text.startsWith(LEGACY_VAULT_PREFIX)) {
-          const parsed = decompressIndex(text);
-          if (parsed && Array.isArray(parsed.files)) {
-            loadedFiles = parsed.files;
-            loadedFolders = parsed.folders || [];
-            break;
-          }
-        } else if (text.includes(LEGACY_TELEDRIVE_PREFIX)) {
-          const parsed = parseLegacyTeleDriveIndex(text, channelId);
-          if (parsed && parsed.files.length > 0) {
-            loadedFiles = parsed.files;
-            loadedFolders = parsed.folders;
-            break;
-          }
-        }
-      }
+    // 2. Always check latest 50 messages too so an unpinned newer index wins over a stale pin
+    const recentMessages = await client.getMessages(peer, { limit: 50 });
+    for (const msg of recentMessages) {
+      await tryExtractIndex(msg);
     }
   } catch (err) {
     console.warn("[indexStore] Error finding existing index message:", err);
@@ -371,11 +367,16 @@ export async function saveDriveIndex(
       });
     }
 
-    // Pin it so it is instantly retrievable on any device/refresh
-    try {
-      await client.pinMessage(peer, sentMsg.id, { notify: false });
-    } catch (pinErr) {
-      console.warn("[indexStore] Warning: Could not pin index message (may lack pin permissions):", pinErr);
+    // Pin it (respecting FLOOD_WAIT cooldown) so it is instantly retrievable on any device/refresh
+    if (Date.now() >= pinCooldownUntil) {
+      try {
+        await client.pinMessage(peer, sentMsg.id, { notify: false });
+      } catch (pinErr: any) {
+        if (typeof pinErr?.seconds === "number" && pinErr.seconds > 0) {
+          pinCooldownUntil = Date.now() + pinErr.seconds * 1000;
+        }
+        console.warn("[indexStore] Warning: Could not pin index message (may lack pin permissions):", pinErr);
+      }
     }
   } catch (err) {
     console.error("[indexStore] Failed to save drive index to channel:", err);

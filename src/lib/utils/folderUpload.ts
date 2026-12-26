@@ -92,9 +92,10 @@ interface UploadWithFoldersParams {
     channelId: string,
     name: string,
     isPinned?: boolean,
-    parentId?: string | null
+    parentId?: string | null,
+    deferSave?: boolean
   ) => Promise<DriveFolder>;
-  addFile: (channelId: string, file: DriveFile) => Promise<void>;
+  addFile: (channelId: string, file: DriveFile, deferSave?: boolean) => Promise<void>;
   addTransfer: (transfer: {
     id: string;
     name: string;
@@ -121,6 +122,8 @@ export async function uploadFilesWithFolders({
 }: UploadWithFoldersParams): Promise<void> {
   // Cache of "parentId::folderName" -> folderId to avoid duplicate creations
   const folderCache = new Map<string, string>();
+  let hasUnsavedChanges = false;
+  let uploadedSinceSave = 0;
 
   const ensureFolder = async (
     name: string,
@@ -140,49 +143,74 @@ export async function uploadFilesWithFolders({
       return existing.id;
     }
 
-    const created = await createFolder(channelId, name, false, parentId);
+    const created = await createFolder(channelId, name, false, parentId, true);
     folderCache.set(cacheKey, created.id);
+    hasUnsavedChanges = true;
     return created.id;
   };
 
-  for (const { file, relativePath } of items) {
-    const parts = relativePath.split("/").filter(Boolean);
-    const dirParts = parts.length > 1 ? parts.slice(0, -1) : [];
+  try {
+    // Pre-create all needed folders first so the UI shows the full tree immediately
+    const resolvedTargets: { file: File; relativePath: string; targetFolderId: string | null }[] = [];
+    for (const { file, relativePath } of items) {
+      const parts = relativePath.split(/[\\/]/).filter(Boolean);
+      const dirParts = parts.length > 1 ? parts.slice(0, -1) : [];
 
-    let targetFolderId = baseFolderId;
-    for (const dirName of dirParts) {
-      targetFolderId = await ensureFolder(dirName, targetFolderId);
+      let targetFolderId = baseFolderId;
+      for (const dirName of dirParts) {
+        targetFolderId = await ensureFolder(dirName, targetFolderId);
+      }
+      resolvedTargets.push({ file, relativePath, targetFolderId });
     }
 
-    const transferId = `up_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
-    addTransfer({
-      id: transferId,
-      name: file.name,
-      size: file.size,
-      transferred: 0,
-      type: "upload",
-    });
+    if (hasUnsavedChanges) {
+      await useFileStore.getState().saveIndex(channelId);
+      hasUnsavedChanges = false;
+    }
 
-    try {
-      const driveFile = await uploadFileToChannel(
-        channelId,
-        file,
-        targetFolderId,
-        (progress) => {
-          updateProgress(transferId, progress.percentage, progress.bytesUploaded);
-        },
-        () => useTransferStore.getState().isCancelled(transferId)
-      );
+    for (const { file, relativePath, targetFolderId } of resolvedTargets) {
+      const transferId = `up_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
+      addTransfer({
+        id: transferId,
+        name: file.name,
+        size: file.size,
+        transferred: 0,
+        type: "upload",
+      });
 
-      if (useTransferStore.getState().isCancelled(transferId)) {
-        continue;
+      try {
+        const driveFile = await uploadFileToChannel(
+          channelId,
+          file,
+          targetFolderId,
+          (progress) => {
+            updateProgress(transferId, progress.percentage, progress.bytesUploaded);
+          },
+          () => useTransferStore.getState().isCancelled(transferId)
+        );
+
+        if (useTransferStore.getState().isCancelled(transferId)) {
+          continue;
+        }
+
+        await addFile(channelId, driveFile, true);
+        setStatus(transferId, "completed");
+        hasUnsavedChanges = true;
+        uploadedSinceSave++;
+
+        if (uploadedSinceSave >= 5) {
+          await useFileStore.getState().saveIndex(channelId);
+          hasUnsavedChanges = false;
+          uploadedSinceSave = 0;
+        }
+      } catch (err: any) {
+        console.error("[FolderUpload] Upload error for", relativePath, err);
+        setStatus(transferId, "error", err.message || "Upload failed");
       }
-
-      await addFile(channelId, driveFile);
-      setStatus(transferId, "completed");
-    } catch (err: any) {
-      console.error("[FolderUpload] Upload error for", relativePath, err);
-      setStatus(transferId, "error", err.message || "Upload failed");
+    }
+  } finally {
+    if (hasUnsavedChanges) {
+      await useFileStore.getState().saveIndex(channelId);
     }
   }
 }

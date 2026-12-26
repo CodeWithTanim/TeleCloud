@@ -56,6 +56,9 @@ export async function uploadFileToChannel(
   isCancelled?: () => boolean
 ): Promise<DriveFile> {
   if (isCancelled?.()) throw new Error("Cancelled");
+  if (file.size === 0) {
+    throw new Error("Empty file (0 bytes) cannot be uploaded");
+  }
   const client = getClient();
   const peer = await client.getEntity(channelId);
 
@@ -65,7 +68,7 @@ export async function uploadFileToChannel(
     generateThumbnail(file),
   ]);
 
-  const buffer = Buffer.from(arrayBuffer);
+  const buffer = Buffer.from(new Uint8Array(arrayBuffer));
   const customFile = new CustomFile(file.name, file.size, "", buffer);
 
   let sentMessage: any;

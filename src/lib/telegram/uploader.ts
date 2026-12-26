@@ -69,6 +69,9 @@ export async function uploadFileToChannel(
   ]);
 
   const buffer = Buffer.from(new Uint8Array(arrayBuffer));
+  if (!buffer || buffer.length === 0) {
+    throw new Error("Failed to read file buffer");
+  }
   const customFile = new CustomFile(file.name, file.size, "", buffer);
 
   let sentMessage: any;

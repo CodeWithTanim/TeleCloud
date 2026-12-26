@@ -52,8 +52,10 @@ export async function uploadFileToChannel(
   channelId: string,
   file: File,
   folderId: string | null = null,
-  onProgress?: (progress: UploadProgress) => void
+  onProgress?: (progress: UploadProgress) => void,
+  isCancelled?: () => boolean
 ): Promise<DriveFile> {
+  if (isCancelled?.()) throw new Error("Cancelled");
   const client = getClient();
   const peer = await client.getEntity(channelId);
 
@@ -66,19 +68,46 @@ export async function uploadFileToChannel(
   const buffer = Buffer.from(arrayBuffer);
   const customFile = new CustomFile(file.name, file.size, "", buffer);
 
-  const sentMessage = (await client.sendFile(peer, {
-    file: customFile,
-    forceDocument: true,
-    caption: `📁 TeleCloud File: ${file.name}`,
-    progressCallback: (percentage: number) => {
-      const pct = Math.round(percentage * 100);
-      onProgress?.({
-        bytesUploaded: Math.round(file.size * percentage),
-        totalBytes: file.size,
-        percentage: Math.min(100, Math.max(0, pct)),
+  let sentMessage: any;
+  const maxRetries = 3;
+  for (let attempt = 0; attempt <= maxRetries; attempt++) {
+    try {
+      sentMessage = await client.sendFile(peer, {
+        file: customFile,
+        forceDocument: true,
+        caption: `📁 TeleCloud File: ${file.name}`,
+        progressCallback: (percentage: number) => {
+          if (isCancelled?.()) {
+            throw new Error("Cancelled");
+          }
+          const pct = Math.round(percentage * 100);
+          onProgress?.({
+            bytesUploaded: Math.round(file.size * percentage),
+            totalBytes: file.size,
+            percentage: Math.min(100, Math.max(0, pct)),
+          });
+        },
       });
-    },
-  })) as any;
+      break;
+    } catch (err: any) {
+      const waitSeconds =
+        typeof err?.seconds === "number"
+          ? err.seconds
+          : typeof err?.message === "string"
+            ? Number(err.message.match(/FLOOD_WAIT_(\d+)/)?.[1] || 0)
+            : 0;
+
+      if (attempt < maxRetries && waitSeconds > 0 && waitSeconds <= 60) {
+        await new Promise((r) => setTimeout(r, (waitSeconds + 1) * 1000));
+        continue;
+      }
+      if (attempt < maxRetries && /timeout|network|disconnected|connection/i.test(err?.message || "")) {
+        await new Promise((r) => setTimeout(r, 2000));
+        continue;
+      }
+      throw err;
+    }
+  }
 
   const now = Date.now();
   const driveFile: DriveFile = {

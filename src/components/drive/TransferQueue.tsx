@@ -12,7 +12,7 @@ import {
 import { useTransferStore } from "../../stores/transferStore";
 
 export const TransferQueue: React.FC = () => {
-  const { transfers, isOpen, setIsOpen, clearCompleted } = useTransferStore();
+  const { transfers, isOpen, setIsOpen, clearCompleted, cancelTransfer } = useTransferStore();
   const [isExiting, setIsExiting] = useState(false);
   const exitTimeoutRef = useRef<NodeJS.Timeout | null>(null);
   const clearAnimationTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -142,11 +142,25 @@ export const TransferQueue: React.FC = () => {
                         <CheckCircle2 className="w-3 h-3" /> Done
                       </span>
                     ) : item.status === "error" ? (
-                      <span className="text-rose-400 flex items-center gap-1" title={item.error}>
-                        <AlertCircle className="w-3 h-3" /> Error
+                      <span
+                        className="text-rose-400 flex items-center gap-1 max-w-[140px] truncate"
+                        title={item.error}
+                      >
+                        <AlertCircle className="w-3 h-3 shrink-0" />
+                        <span className="truncate">{item.error || "Error"}</span>
                       </span>
                     ) : (
-                      `${item.progress}%`
+                      <span className="flex items-center gap-1.5">
+                        <span>{item.progress}%</span>
+                        <button
+                          type="button"
+                          onClick={() => cancelTransfer(item.id)}
+                          title="Cancel upload"
+                          className="p-0.5 text-slate-400 hover:text-rose-400 rounded transition cursor-pointer"
+                        >
+                          <X className="w-3 h-3" />
+                        </button>
+                      </span>
                     )}
                   </div>
                 </div>

@@ -1,5 +1,6 @@
 import { uploadFileToChannel } from "../telegram/uploader";
 import { useFileStore } from "../../stores/fileStore";
+import { useTransferStore } from "../../stores/transferStore";
 import { DriveFile, DriveFolder } from "../../types";
 
 export interface FileWithPath {
@@ -169,8 +170,13 @@ export async function uploadFilesWithFolders({
         targetFolderId,
         (progress) => {
           updateProgress(transferId, progress.percentage, progress.bytesUploaded);
-        }
+        },
+        () => useTransferStore.getState().isCancelled(transferId)
       );
+
+      if (useTransferStore.getState().isCancelled(transferId)) {
+        continue;
+      }
 
       await addFile(channelId, driveFile);
       setStatus(transferId, "completed");

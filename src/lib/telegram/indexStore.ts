@@ -1,6 +1,7 @@
 import { Api } from "telegram";
 import { gzipSync, gunzipSync, strFromU8, strToU8 } from "fflate";
 import { getClient } from "./client";
+import { CustomFile } from "telegram/client/uploads";
 import { DriveFile, DriveFolder } from "../../types";
 
 const INDEX_PREFIX = "TELECLOUD_INDEX_V1:";
@@ -250,7 +251,17 @@ export async function loadDriveIndex(channelId: string): Promise<DriveIndexData>
     });
 
     for (const msg of pinnedMessages) {
-      const text = msg.message || "";
+      let text = msg.message || "";
+      if (text.startsWith(INDEX_PREFIX) && msg.media) {
+        try {
+          const downloaded = await client.downloadMedia(msg, {});
+          if (downloaded) {
+            text = typeof downloaded === "string" ? downloaded : Buffer.from(downloaded).toString("utf-8");
+          }
+        } catch (dlErr) {
+          console.warn("[indexStore] Could not download index attachment:", dlErr);
+        }
+      }
       if (text.startsWith(INDEX_PREFIX) || text.startsWith(LEGACY_VAULT_PREFIX)) {
         const parsed = decompressIndex(text);
         if (parsed && Array.isArray(parsed.files)) {
@@ -344,10 +355,21 @@ export async function saveDriveIndex(
   const textPayload = compressIndex(payload);
 
   try {
-    // Send index message
-    const sentMsg = await client.sendMessage(peer, {
-      message: textPayload,
-    });
+    // Send index message (as document if > 3900 chars to avoid MESSAGE_TOO_LONG)
+    let sentMsg: any;
+    if (textPayload.length <= 3900) {
+      sentMsg = await client.sendMessage(peer, {
+        message: textPayload,
+      });
+    } else {
+      const buf = Buffer.from(textPayload, "utf-8");
+      const indexFile = new CustomFile("telecloud_index.txt", buf.length, "", buf);
+      sentMsg = await client.sendFile(peer, {
+        file: indexFile,
+        forceDocument: true,
+        caption: INDEX_PREFIX,
+      });
+    }
 
     // Pin it so it is instantly retrievable on any device/refresh
     try {
